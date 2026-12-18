@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -209,6 +210,9 @@ func (c *Config) describe(p *Profile) {
 	if arn := strings.SplitN(v["role_arn"], ":", 6); len(arn) == 6 {
 		p.Account = arn[4]
 		p.Role = strings.TrimPrefix(arn[5], "role/")
+	}
+	if arn := strings.SplitN(v["login_session"], ":", 6); len(arn) == 6 && regexp.MustCompile(`^[0-9]{12}$`).MatchString(arn[4]) {
+		p.Account = arn[4]
 	}
 	if v["sso_account_id"] != "" {
 		p.Account = v["sso_account_id"]

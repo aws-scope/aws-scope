@@ -89,6 +89,17 @@ func mockAWS(args []string) int {
 		return 0
 	}
 	if strings.HasPrefix(joined, "login ") || strings.HasPrefix(joined, "sso login ") {
+		if mode == "switch-identity" {
+			data, e := os.ReadFile(os.Getenv("AWS_CONFIG_FILE"))
+			if e != nil {
+				return 2
+			}
+			data = bytes.ReplaceAll(data, []byte("login_session = session"), []byte("login_session = arn:aws:iam::999999999999:user/wrong"))
+			if e = os.WriteFile(os.Getenv("AWS_CONFIG_FILE"), data, 0600); e != nil {
+				return 2
+			}
+		}
+
 		_ = os.WriteFile(os.Getenv("SCOPE_TEST_MARKER"), []byte(os.Getenv("AWS_DEFAULT_REGION")), 0600)
 		return 0
 	}
@@ -106,7 +117,11 @@ func mockAWS(args []string) int {
 	if !strings.HasPrefix(joined, "configure export-credentials ") {
 		return 2
 	}
-	if mode == "expired" || mode == "login-expired" || mode == "login-missing" {
+	if mode == "no-region" || (mode == "require-region-login" && os.Getenv("AWS_DEFAULT_REGION") == "") {
+		fmt.Fprintln(os.Stderr, "You must specify a region. SECRET-DIAGNOSTIC")
+		return 1
+	}
+	if mode == "require-region-login" || mode == "expired" || mode == "login-expired" || mode == "login-missing" || mode == "switch-identity" {
 		if _, err := os.Stat(os.Getenv("SCOPE_TEST_MARKER")); err != nil {
 			if mode == "login-expired" {
 				fmt.Fprintln(os.Stderr, "Your session has expired or credentials have changed. Please reauthenticate using 'aws login'.")
@@ -276,7 +291,7 @@ func TestAuthenticationRetryAndRedaction(t *testing.T) {
 		mode                          string
 		interactive, noLogin, success bool
 		logins                        int
-	}{{"expired", true, false, true, 1}, {"login-expired", true, false, true, 1}, {"login-missing", true, false, true, 1}, {"expired", false, false, false, 0}, {"expired", true, true, false, 0}, {"denied", true, false, false, 0}, {"network", true, false, false, 0}, {"malformed", true, false, false, 0}} {
+	}{{"expired", true, false, true, 1}, {"login-expired", true, false, true, 1}, {"login-missing", true, false, true, 1}, {"expired", false, false, false, 0}, {"expired", true, true, false, 0}, {"denied", true, false, false, 0}, {"network", true, false, false, 0}, {"malformed", true, false, false, 0}, {"no-region", true, false, false, 0}} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			app, out, diagnostics, log := fixture(t, loginConfig, "")
 			app.Interactive = tc.interactive
@@ -514,5 +529,110 @@ func TestLoginUsesSourceRegion(t *testing.T) {
 	b, e := os.ReadFile(os.Getenv("SCOPE_TEST_MARKER"))
 	if e != nil || string(b) != "eu-west-2" {
 		t.Fatal("login used target role region instead of authentication source region", string(b), e)
+	}
+}
+
+func TestLoginExplainsSourceAccountAndSupportsRemote(t *testing.T) {
+	config := strings.Replace(loginConfig, "login_session = session", "login_session = arn:aws:iam::531206945835:user/example", 1)
+	app, _, diagnostics, log := fixture(t, config, "")
+	app.Interactive = true
+	c, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Profiles["base"].Account != "531206945835" || c.Profiles["prod"].Account != "123456789012" {
+		t.Fatal("source and target accounts confused")
+	}
+	if err = app.Run([]string{"login", "prod", "--remote"}); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(calls), "login --profile base --remote") || strings.Contains(string(calls), "login --profile prod") {
+		t.Fatal(string(calls))
+	}
+	for _, want := range []string{"Authenticating source base", "531206945835", "123456789012", "SOURCE identity"} {
+		if !strings.Contains(diagnostics.String(), want) {
+			t.Fatalf("missing login guidance %q", want)
+		}
+	}
+}
+
+func TestDifferentLoginIdentityStopsAutomaticExecution(t *testing.T) {
+	app, out, _, log := fixture(t, loginConfig, "")
+	app.Interactive = true
+	t.Setenv("SCOPE_TEST_MODE", "switch-identity")
+	exe, _ := os.Executable()
+	err := app.Run([]string{"exec", "prod", "--", exe, "--child"})
+	if err == nil || !strings.Contains(err.Error(), "changed the login identity") {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Count(string(calls), "export-credentials") != 1 || out.Len() != 0 {
+		t.Fatal("continued execution after identity changed")
+	}
+}
+
+func TestRoleWithoutRegionAutomaticallyLogsIntoSource(t *testing.T) {
+	config := strings.Replace(loginConfig, "region = eu-west-1\n", "", 1)
+	app, out, _, log := fixture(t, config, "")
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	t.Setenv("SCOPE_TEST_MODE", "require-region-login")
+	app.Interactive = true
+	exe, _ := os.Executable()
+	if err := app.Run([]string{"exec", "prod", "--", exe, "--child"}); err != nil {
+		t.Fatal(err)
+	}
+	var child map[string]any
+	if err := json.Unmarshal(out.Bytes(), &child); err != nil {
+		t.Fatal(err)
+	}
+	if child["AWS_DEFAULT_REGION"] != "eu-west-2" {
+		t.Fatal("source region not used")
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Count(string(calls), "login --profile base") != 1 || strings.Count(string(calls), "export-credentials") != 2 {
+		t.Fatal(string(calls))
+	}
+}
+
+func TestRegionPrecedenceForCLIAndSDKs(t *testing.T) {
+	fixture(t, loginConfig, "")
+	c, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{nil, "eu-west-1"},
+		{[]string{"AWS_DEFAULT_REGION=us-east-2"}, "us-east-2"},
+		{[]string{"AWS_REGION=ap-south-1"}, "ap-south-1"},
+		{[]string{"AWS_REGION=ap-south-1", "AWS_DEFAULT_REGION=us-east-2"}, "ap-south-1"},
+	} {
+		env, e := isolatedEnv(tc.env, c, "prod")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if envMap(env)["AWS_DEFAULT_REGION"] != tc.want {
+			t.Fatal("incorrect effective region", tc.want)
+		}
+	}
+}
+
+func TestLoginIdentityComparison(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		equal         bool
+	}{
+		{"arn:aws:sts::123456789012:assumed-role/Admin/old", "arn:aws:sts::123456789012:assumed-role/Admin/new", true},
+		{"arn:aws:sts::123456789012:assumed-role/Admin/old", "arn:aws:sts::999999999999:assumed-role/Admin/new", false},
+		{"arn:aws:sts::123456789012:assumed-role/Admin/old", "arn:aws:sts::123456789012:assumed-role/Other/new", false},
+		{"arn:aws:iam::123456789012:user/a", "arn:aws:iam::123456789012:user/b", false},
+	} {
+		if sameLoginIdentity(tc.before, tc.after) != tc.equal {
+			t.Fatal("incorrect identity comparison")
+		}
 	}
 }

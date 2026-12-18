@@ -59,9 +59,20 @@ func isolatedEnv(in []string, c *Config, name string) ([]string, error) {
 			out = append(out, s)
 		}
 	}
-	// Explicit environment regions win, then the selected profile. Sources do not donate a region.
-	if m["AWS_REGION"] == "" && m["AWS_DEFAULT_REGION"] == "" && c.Profiles[name].Region != "" {
-		out = setEnv(out, "AWS_DEFAULT_REGION", c.Profiles[name].Region)
+	// Normalize the effective region for both AWS CLI (AWS_DEFAULT_REGION) and
+	// SDKs. Chained login providers need a region even when the target omits it.
+	region := m["AWS_REGION"]
+	if region == "" {
+		region = m["AWS_DEFAULT_REGION"]
+	}
+	if region == "" {
+		region = c.Profiles[name].Region
+	}
+	if region == "" {
+		region = source.Region
+	}
+	if region != "" {
+		out = setEnv(out, "AWS_DEFAULT_REGION", region)
 	}
 	return out, nil
 }

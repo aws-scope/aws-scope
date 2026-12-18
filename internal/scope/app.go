@@ -93,7 +93,8 @@ func (a *App) Run(args []string) error {
 	show.Flags().BoolVar(&showJSON, "json", false, "Output JSON")
 	profiles.AddCommand(show)
 	profiles.AddCommand(&cobra.Command{Use: "create [name]", Short: "Create a login, SSO or role profile with guided setup", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error { return a.create(args) }})
-	root.AddCommand(&cobra.Command{Use: "login <profile>", Short: "Authenticate the profile's underlying login or SSO source", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var remoteLogin bool
+	login := &cobra.Command{Use: "login <profile>", Short: "Authenticate the profile's underlying login or SSO source", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !a.Interactive {
 			return errors.New("login requires an interactive terminal; run aws-scope login <profile> in a terminal")
 		}
@@ -109,8 +110,11 @@ func (a *App) Run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return a.login(source, env)
-	}})
+		a.loginContext(c.Profiles[args[0]], source)
+		return a.login(source, env, remoteLogin)
+	}}
+	login.Flags().BoolVar(&remoteLogin, "remote", false, "Show a sign-in URL to open in a chosen browser session (native login only)")
+	root.AddCommand(login)
 	var all bool
 	logout := &cobra.Command{Use: "logout [profile]", Short: "Clear native authentication sessions (not AWS-side revocation)", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if all && len(args) > 0 {

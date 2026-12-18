@@ -43,13 +43,19 @@ Wrapper flags go before `--`. Everything after it is passed to the child as indi
 
 `status` may make network requests and refresh credentials, but does not initiate interactive login. It reports profile identity separately from inherited environment identity. Credential expiration is shown only when available. Identity verification failure returns a non-zero status even when JSON output was produced.
 
+For a role in another account, login authenticates its **source** account first. The login banner shows both accounts; the source account is read from the configured `login_session` ARN. AWS CLI's browser flow uses the console identity you select, and the AWS profile does not preselect a browser account. Sign into the displayed source account first. To use a different browser session, run `aws-scope login <profile> --remote` and open the authorization URL there. This flag is for native login; SSO's device flow is available through `aws sso login --profile <source> --no-browser --use-device-code`.
+
+If native login changes an existing source's `login_session` to a different identity, AWS Scope stops rather than continuing execution. A new session name for the same assumed role is allowed. Native AWS CLI may already have updated the configuration; inspect the source profile and restore the intended `login_session` before retrying. AWS Scope does not roll back AWS CLI's authentication side effects.
+
+Credential resolution errors include a native `aws sts get-caller-identity --profile <profile>` diagnostic command, which does not export raw keys. Avoid sharing authentication URLs or credential-export output when reporting problems.
+
 Login follows `source_profile` chains to the authentication source. AWS CLI performs MFA and role assumption. Unsupported provider login must be handled using that provider's own tools. SSO logout clears **all** cached SSO sessions, including sessions beyond the selected profile/configuration, so it requires interactive confirmation. Logout does not revoke issued STS credentials.
 
 ## Execution modes and environment
 
 Environment mode is the default: resolve temporary credentials through `aws configure export-credentials`, then pass them only to the child. They are a snapshot and cannot refresh. Credentials without a session token are refused in this mode; use `--profile-only` for permanent credentials. Profile mode sets `AWS_PROFILE` instead, allowing compatible AWS tools and SDKs to resolve and refresh through their providers.
 
-Inherited credential, profile, web identity and container overrides are removed to prevent mixing identities. A profile explicitly using `credential_source = Environment` retains its required environment credentials; `EcsContainer` retains its container inputs. Credentials and providers resolved by AWS CLI must be trusted. Configuration-file overrides and unrelated environment settings are preserved. Region precedence is inherited `AWS_REGION`, then inherited `AWS_DEFAULT_REGION`, then the requested profile's region, then AWS defaults. Source profiles do not donate their region.
+Inherited credential, profile, web identity and container overrides are removed to prevent mixing identities. A profile explicitly using `credential_source = Environment` retains its required environment credentials; `EcsContainer` retains its container inputs. Credentials and providers resolved by AWS CLI must be trusted. Configuration-file overrides and unrelated environment settings are preserved. Region precedence is inherited `AWS_REGION`, then inherited `AWS_DEFAULT_REGION`, then the requested profile's region, then the authentication source profile's region, then AWS defaults. The effective region is passed as `AWS_DEFAULT_REGION` so AWS CLI and SDKs agree. This fallback is required for role chains whose login source has a region but whose target profile omits one.
 
 `AWS_SCOPE` identifies the requested context for prompts. Nested executions replace it. The parent environment is never modified; descendant processes inherit the child's credentials. This is process context management, not a security sandbox.
 

@@ -48,7 +48,7 @@ aws-scope exec <profile> [options] [-- command [args...]]
 aws-scope list [--json] [--verbose]
 aws-scope profile show <profile> [--json]
 aws-scope profile create [<name>]
-aws-scope login <profile>
+aws-scope login <profile> [--remote]
 aws-scope logout <profile>
 aws-scope logout --all
 aws-scope status [profile] [--json]
@@ -130,6 +130,8 @@ aws login --profile <source-profile>
 aws sso login --profile <source-profile>
 ```
 
+Before login, show the requested account/role and the authentication source account (including the account configured in a `login_session` ARN). Native browser login uses the console identity selected by the user; it cannot preselect an account from the profile. Support `login --remote` for native login to allow a chosen browser session. Stop automatic execution if native login changes the configured source identity; allow refreshed session names for the same assumed role. Report native configuration changes without silently rolling them back.
+
 For other provider types, report that AWS Scope does not manage their login. Explicit login requires a suitable interactive authentication environment; delegate browser and authentication UX to AWS CLI.
 
 **Intentional incompatibility:** `aws-vault login` opens the AWS Console; `aws-scope login` authenticates the CLI. There is no console-opening command in the MVP.
@@ -188,7 +190,7 @@ Classify missing or expired authentication separately from invalid profiles, per
 
 ### 5.1 Environment mode (default)
 
-Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (when supplied), `AWS_SESSION_EXPIRATION` (when supplied), and `AWS_SCOPE` to the requested profile. Preserve or set region variables according to a documented precedence policy. Retain necessary configuration paths. Do not silently combine credentials from different sources.
+Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (when supplied), `AWS_SESSION_EXPIRATION` (when supplied), and `AWS_SCOPE` to the requested profile. Preserve or set region variables according to a documented precedence policy. If the requested profile omits a region, fall back to its authentication source region after inherited environment regions; normalize the effective region into `AWS_DEFAULT_REGION` for AWS CLI. Retain necessary configuration paths. Do not silently combine credentials from different sources.
 
 This mode preserves familiar aws-vault execution semantics and supports tools unable to access AWS configuration or newer credential providers. Exported credentials are a snapshot and cannot be automatically refreshed by AWS Scope. Descendant processes can inherit them. Warn for known short remaining lifetimes when appropriate.
 

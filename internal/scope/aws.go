@@ -28,7 +28,7 @@ func classify(data []byte) string {
 	if strings.Contains(s, "please reauthenticate using 'aws login'") && strings.Contains(s, "session has expired") {
 		return "authentication required"
 	}
-	if strings.Contains(s, "error loading login session token") && strings.Contains(s, "unable to load a existing login session") {
+	if strings.Contains(s, "error loading login session token") && (strings.Contains(s, "unable to load a existing login session") || strings.Contains(s, "unable to load an existing login session") || strings.Contains(s, "unable to load a login session")) {
 		return "authentication required"
 	}
 	if strings.Contains(s, "error loading sso token") && strings.Contains(s, "does not exist") {
@@ -41,6 +41,8 @@ func classify(data []byte) string {
 	}
 
 	switch {
+	case strings.Contains(s, "you must specify a region"):
+		return "region not configured; set AWS_REGION or configure a region on the target or source profile"
 	case strings.Contains(s, "accessdenied") || strings.Contains(s, "access denied") || strings.Contains(s, "insufficient permissions"):
 		return "permission denied"
 	case strings.Contains(s, "could not connect") || strings.Contains(s, "connection") || strings.Contains(s, "ssl validation"):
@@ -149,7 +151,31 @@ func (a *App) export(name string, env []string) (credentials, error) {
 	}
 	return parseCredentials(b)
 }
-func (a *App) login(source *Profile, env []string) error {
+func (a *App) loginContext(target, source *Profile) {
+	fmt.Fprintf(a.Err, "Requested profile %s: configured account %s, role %s\n", target.Name, target.Account, target.Role)
+	fmt.Fprintf(a.Err, "Authenticating source %s: configured account %s\n", source.Name, source.Account)
+	if baseProvider(source.Values) == "login" {
+		if source.Account != "unknown" && strings.HasPrefix(source.Values["login_session"], "arn:aws:iam::") {
+			fmt.Fprintf(a.Err, "Sign into the source account first if needed: https://%s.signin.aws.amazon.com/console/\n", source.Account)
+		}
+		fmt.Fprintln(a.Err, "Choose the SOURCE identity in your browser. AWS CLI uses the console session you select; the profile does not select a browser account.")
+		fmt.Fprintf(a.Err, "For another browser session: aws-scope login %s --remote\n", target.Name)
+	}
+}
+
+// A refreshed assumed-role console session may have a new session name while
+// retaining the same configured role. IAM users and other identity forms match exactly.
+func sameLoginIdentity(before, after string) bool {
+	principal := func(arn string) string {
+		parts := strings.SplitN(arn, ":", 6)
+		if len(parts) == 6 && parts[0] == "arn" && parts[2] == "sts" && strings.HasPrefix(parts[5], "assumed-role/") && strings.Count(parts[5], "/") >= 2 {
+			return arn[:strings.LastIndex(arn, "/")]
+		}
+		return arn
+	}
+	return principal(before) == principal(after)
+}
+func (a *App) login(source *Profile, env []string, remote bool) error {
 	if err := a.checkAWS(env); err != nil {
 		return err
 	}
@@ -158,12 +184,32 @@ func (a *App) login(source *Profile, env []string) error {
 	case "login":
 		args = []string{"login"}
 	case "sso":
+		if remote {
+			return errors.New("--remote is for native AWS login; for SSO use aws sso login --profile " + source.Name + " --no-browser --use-device-code")
+		}
 		args = []string{"sso", "login"}
 	default:
 		return fmt.Errorf("AWS Scope does not manage login for provider %s; use the provider's setup instructions", source.Provider)
 	}
-	_, err := a.aws(env, true, append(args, "--profile", source.Name)...)
-	return err
+	args = append(args, "--profile", source.Name)
+	if remote {
+		args = append(args, "--remote")
+	}
+	_, err := a.aws(env, true, args...)
+	if err != nil {
+		return err
+	}
+	if baseProvider(source.Values) == "login" && source.Values["login_session"] != "" {
+		updated, e := LoadConfig()
+		if e != nil {
+			return e
+		}
+		actual := updated.Profiles[source.Name]
+		if actual == nil || !sameLoginIdentity(source.Values["login_session"], actual.Values["login_session"]) {
+			return fmt.Errorf("AWS CLI changed the login identity configured for source %s; stopping instead of continuing with a different identity. Review aws-scope profile show %s and restore the intended login_session before retrying. AWS CLI configuration changes have not been rolled back", source.Name, source.Name)
+		}
+	}
+	return nil
 }
 func (a *App) execute(name string, command []string, profileOnly, noLogin, quiet bool, shell string) error {
 	c, err := LoadConfig()
@@ -189,14 +235,17 @@ func (a *App) execute(name string, command []string, profileOnly, noLogin, quiet
 			if loginEnvErr != nil {
 				return loginEnvErr
 			}
-			if err = a.login(source, loginEnv); err != nil {
+			if !quiet {
+				a.loginContext(c.Profiles[name], source)
+			}
+			if err = a.login(source, loginEnv, false); err != nil {
 				return err
 			}
 			creds, err = a.export(name, env)
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("%w; if authentication is needed, run aws-scope login %s", err, name)
+		return fmt.Errorf("%w; inspect the native error with aws sts get-caller-identity --profile %s. If authentication is needed, run aws-scope login %s", err, name, name)
 	}
 	if profileOnly {
 		env = setEnv(env, "AWS_PROFILE", name)
