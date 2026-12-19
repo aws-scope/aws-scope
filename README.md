@@ -13,7 +13,7 @@ This is an initial implementation. Mock-backed tests run without AWS credentials
 Requires Go 1.24+ to build, and AWS CLI **v2.32.0 or later** for commands that authenticate or resolve credentials. Profile listing and explanation do not require the AWS CLI. The minimum version is based on the documented introduction of `aws login`; installed providers/versions must still support the requested operation.
 
 ```sh
-go build -o aws-scope .
+go build -ldflags "-X main.version=$(cat VERSION)" -o aws-scope .
 ./aws-scope --help
 ```
 
@@ -97,7 +97,37 @@ go vet ./...
 
 Tests use the test executable as a native mock AWS CLI/child, including on Windows. They never require real credentials. CI runs on Linux, macOS and Windows; cross-builds cover AMD64/ARM64. Cross-building is not runtime validation. Windows console interrupt behaviour, shell interactions and ARM64 availability require native validation; no broader support claim is made based on cross-compilation.
 
-GoReleaser configuration builds archives and checksums. `goreleaser release --snapshot --clean` prepares local review artifacts. Publishing, organisation/package namespace confirmation, provenance/signing and package-manager registration remain release tasks; no credentials or publishing automation are included here.
+`VERSION` is the release version (initially `0.1.0`, without a `v` prefix). Bump it in a pull request, for example to `0.1.1`, `0.2.0`, or `0.2.0-rc.1`. After a push/merge to `main` passes all CI jobs, the release workflow tags that exact tested commit as `v<VERSION>` and publishes a GitHub release. Merges that keep an already tagged version do not publish again. Release candidates, alpha and beta versions are marked as prereleases. Published versions are immutable; fixes need a new version. An interrupted run can be rerun for the same commit/tag.
+
+Each release includes six ZIP files for macOS (`darwin`), Linux and Windows, with `amd64` and `arm64` variants, plus `checksums.txt` containing SHA-256 hashes. Each ZIP contains the executable, README and licence. Executables report their release version through `aws-scope version` or `aws-scope --version`. Download from [GitHub Releases](https://github.com/aws-scope/aws-scope/releases).
+
+Download your ZIP and `checksums.txt` from the same release into one directory. Verify before extracting. For example, for version 0.1.0 on Linux AMD64:
+
+```sh
+file=aws-scope_0.1.0_linux_amd64.zip
+grep "  $file$" checksums.txt > selected-checksum.txt
+sha256sum --check selected-checksum.txt
+unzip "$file"
+./aws-scope --version
+```
+
+On macOS, choose the `darwin` ZIP and replace `sha256sum --check` with `shasum -a 256 --check`. The check must succeed and report `OK` before extracting.
+
+On Windows PowerShell, for example:
+
+```powershell
+$file = 'aws-scope_0.1.0_windows_amd64.zip'
+$entry = @(Get-Content .\checksums.txt | Where-Object { ($_ -split '\s+', 2)[1] -ceq $file })
+if ($entry.Count -ne 1) { throw 'Expected exactly one checksum entry' }
+$expected = ($entry[0] -split '\s+', 2)[0]
+if ((Get-FileHash $file -Algorithm SHA256).Hash -ine $expected) { throw 'Checksum mismatch' }
+Expand-Archive $file -DestinationPath .\aws-scope-release
+.\aws-scope-release\aws-scope.exe --version
+```
+
+Checksums detect corrupted or altered downloads when compared with a trusted checksum file; they are not release signatures. Signing/provenance and package-manager registration remain future work.
+
+The workflow uses the repository's `GITHUB_TOKEN` with `contents: write` for tag and release creation. Repository rules must permit this workflow to create `v*` tags. Protect `main` with required CI checks and restrict release tag updates. `goreleaser release --snapshot --clean` prepares local review artifacts without publishing; snapshot versions differ from final tagged versions.
 
 Credential migration, aws-vault credential import/bridging, key storage/rotation and console federation are outside scope.
 
