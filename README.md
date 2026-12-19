@@ -24,6 +24,10 @@ On Windows, use `go build -o aws-scope.exe .`.
 ```sh
 aws-scope list
 aws-scope list --verbose
+aws-scope list --aws-vault
+aws-scope profile delete old-profile --dry-run
+aws-scope profile delete old-profile
+aws-scope profile delete old-profile --aws-vault
 aws-scope profile show production
 aws-scope profile create
 aws-scope login production
@@ -39,7 +43,11 @@ Wrapper flags go before `--`. Everything after it is passed to the child as indi
 
 `profile create` guides native console login, IAM Identity Center (SSO), or role setup through an existing profile. Native login and SSO setup delegate to AWS CLI; SSO setup displays existing sessions so they can be reused. Role setup previews its changes, then appends a profile while preserving unrelated settings. Existing names are rejected. Setup requires a terminal, confirms writes, and checks for configuration changes; AWS CLI's own writes and authentication side effects are not rolled back. AWS Scope writes use a same-directory temporary file and advisory lock; external tools do not honour that lock, so avoid editing the files simultaneously. A stale `.aws-scope.lock` can be removed after confirming no setup process is active. Non-regular configuration files, including symlinks, are rejected for creation.
 
-`list` and `profile show` work offline. Account and role details are configured values, not verified identities. MFA `configured` means an MFA device is specified; `provider-managed` means the authentication provider manages the challenge. Neither proves a challenge occurred. Session state is `unknown`; private AWS cache files are never inspected.
+`list` shows PROFILE, ACCOUNT (CONFIGURED), ROLE and DETAILS. DETAILS uses comma-separated labels such as `AWS login`, `SSO`, `Access keys`, `Credential process`, `MFA configured` and `aws-vault stored-creds`. Authentication appears on source rows; MFA appears where an MFA device is configured. Source relationships are shown by indentation, and session state is omitted from the compact table. `--verbose` and `profile show` retain the full explanation.
+
+`list` groups dependent profiles beneath their source profile, indenting two spaces per level. Roots and siblings are sorted alphabetically. When two or more SSO profiles share a named `sso-session`, they appear under an `SSO: <session-name>` display heading. Legacy SSO profiles with the same start URL and SSO region appear under a shared portal heading; a trailing slash on the URL is ignored. Distinct named sessions stay separate, even if they use the same portal. Singleton SSO profiles stay as ordinary rows. Dependent roles stay nested beneath their profiles. These headings are display groups, not selectable profiles, and do not imply an active shared login. Profiles with missing sources or cycles are still listed with warnings. JSON remains a flat, alphabetically sorted array.
+
+`list` (with aws-vault discovery disabled) and `profile show` work offline. Account and role details are configured values, not verified identities. MFA `configured` means an MFA device is specified; `provider-managed` means the authentication provider manages the challenge. Neither proves a challenge occurred. Session state is `unknown`; private AWS cache files are never inspected.
 
 `status` may make network requests and refresh credentials, but does not initiate interactive login. It reports profile identity separately from inherited environment identity. Credential expiration is shown only when available. Identity verification failure returns a non-zero status even when JSON output was produced.
 
@@ -91,8 +99,41 @@ Tests use the test executable as a native mock AWS CLI/child, including on Windo
 
 GoReleaser configuration builds archives and checksums. `goreleaser release --snapshot --clean` prepares local review artifacts. Publishing, organisation/package namespace confirmation, provenance/signing and package-manager registration remain release tasks; no credentials or publishing automation are included here.
 
-Credential migration, aws-vault discovery/import/bridging, key storage/rotation and console federation are outside scope.
+Credential migration, aws-vault credential import/bridging, key storage/rotation and console federation are outside scope.
 
 AWS Scope is an independent open-source project and is not affiliated with or endorsed by Amazon Web Services. MIT licensed; see [LICENSE](LICENSE).
 
 Native command references: [AWS login](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html), [credential export](https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html), [SSO configuration](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html), and [SSO logout scope](https://docs.aws.amazon.com/cli/latest/reference/sso/logout.html).
+
+### Optional aws-vault discovery
+
+`list --aws-vault` runs `aws-vault list --credentials` and adds `aws-vault stored-creds` to DETAILS on rows with a direct stored entry. Dependent profiles inherit that context through indentation. Absent and unchecked entries add no label; discovery failures produce a warning. It checks configured profiles and their role source chains; stored names without a configured profile are not added to the list. Invalid source chains are `unknown` unless a direct entry exists. Discovery failures warn and leave the listing usable.
+
+The check inherits aws-vault backend/store environment settings and may prompt to unlock the store; it times out after 10 seconds. Set `AWS_SCOPE_AWS_VAULT` to a trusted executable path to override `aws-vault` on PATH. Presence means a stored entry was reported, not that keys are valid or usable by AWS Scope. Authentication and execution behavior remain unchanged.
+
+With `--json`, profiles gain `aws_vault: {"status":"present|absent|unknown","source":"<source-profile>"}`; `source` is included only for inherited entries. When discovery is disabled, this field is omitted and aws-vault is never invoked. This feature does not import credentials or read secret values directly.
+
+### Delete a local profile
+
+`aws-scope profile delete <name> --dry-run` previews the affected paths without writing. `aws-scope profile delete <name>` shows the same preview and asks for confirmation in a terminal. Use `--yes` for noninteractive deletion. All modes refuse deletion when another profile references the target, including through a chain; dependents are listed for you to resolve first.
+
+Deletion removes the named profile sections from both configured AWS config and credentials files, including `default`. It preserves unrelated settings, comments, line endings, file permissions and shared SSO sessions. It leaves login sessions intact and, by default, keeps aws-vault stored credentials. It does not revoke AWS access. Preview output contains paths, not credential values.
+
+Deletion rejects non-regular files (including symlinks), takes advisory locks, detects configuration changes during confirmation, and stages replacements in the same directories. Two files cannot be replaced as a single atomic operation: if a replacement fails, AWS Scope attempts to restore earlier replacements and reports any partial result. External tools do not honour these locks; avoid simultaneous edits. Remove stale `.aws-scope.lock` files only after confirming no AWS Scope writer is running.
+
+### AWS Scope preferences
+
+Create `~/.aws-scope` to enable aws-vault discovery for `list` by default:
+
+```ini
+# Optional storage discovery; may unlock your aws-vault store
+aws_vault = true
+```
+
+The file is optional; without it, discovery is off. `aws_vault = false` disables the default. Blank lines and `#`/`;` comments are supported. Unknown or duplicate keys and values other than `true`/`false` produce an actionable error without echoing their values. Settings are read only for `list`; an explicit `--aws-vault` or `--aws-vault=false` overrides and bypasses the file. For example, `aws-scope list --aws-vault=false` skips store discovery even when enabled in settings. The settings file stores preferences, never credentials, and does not change AWS profile configuration.
+
+### Delete aws-vault credentials with a profile
+
+`aws-scope profile delete <name> --aws-vault` previews and confirms removal of both local profile sections and that exact name's stored credentials in the selected aws-vault backend/store. Add `--dry-run` to preview without invoking aws-vault, or `--yes` to skip confirmation. The settings preference never enables deletion: this flag must be explicit.
+
+After confirmation, AWS Scope checks `aws-vault list --credentials` before editing files. Missing aws-vault or an inaccessible store prevents local deletion. If no direct stored entry exists, profile deletion still succeeds; source-profile credentials are never targeted. After successful local deletion, it calls `aws-vault remove --force -- <name>`. Store operations have a 10-second timeout. If credential removal fails, the local profile remains deleted and the error clearly reports that credentials may remain; inspect the selected store and retry removal using aws-vault. No raw backend output or secret values are displayed. Shared sessions are left intact, and deleting local keys does not revoke them in AWS.

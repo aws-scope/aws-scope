@@ -22,6 +22,35 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 func mockAWS(args []string) int {
+	if os.Getenv("SCOPE_TEST_VAULT") != "" {
+		if len(args) == 4 && args[0] == "remove" && args[1] == "--force" && args[2] == "--" {
+			if path := os.Getenv("SCOPE_TEST_VAULT_REMOVE_LOG"); path != "" {
+				if err := os.WriteFile(path, []byte(args[3]), 0600); err != nil {
+					return 2
+				}
+			}
+			if os.Getenv("SCOPE_TEST_VAULT") == "remove-fail" {
+				fmt.Fprintln(os.Stderr, "private backend details")
+				return 1
+			}
+			// Removal must happen after local profile sections have been removed.
+			config, err := LoadConfig()
+			if err != nil || config.Profiles[args[3]] != nil {
+				return 4
+			}
+			return 0
+		}
+		if strings.Join(args, " ") != "list --credentials" {
+			return 3
+		}
+		if os.Getenv("SCOPE_TEST_VAULT") == "fail" {
+			fmt.Fprintln(os.Stderr, "private backend details")
+			return 1
+		}
+		fmt.Print(os.Getenv("SCOPE_TEST_VAULT_NAMES"))
+		return 0
+	}
+
 	if len(args) > 0 && args[0] == "--wait" {
 		if e := os.WriteFile(os.Getenv("SCOPE_TEST_READY"), []byte(fmt.Sprint(os.Getpid())), 0600); e != nil {
 			return 2
@@ -153,9 +182,40 @@ func mockAWS(args []string) int {
 	fmt.Printf("{\"Version\":1,\"AccessKeyId\":\"mock-key\",\"SecretAccessKey\":\"mock-secret\",\"SessionToken\":\"mock-token\",\"Expiration\":%q}\n", expiration)
 	return 0
 }
+func TestListGroupsSourceProfiles(t *testing.T) {
+	app, out, _, _ := fixture(t, `[profile z-source]
+credential_process = unused
+[profile a-role]
+source_profile = z-source
+[profile b-chain]
+source_profile = a-role
+[profile orphan]
+source_profile = missing
+[profile cycle-a]
+source_profile = cycle-b
+[profile cycle-b]
+source_profile = cycle-a
+`, "")
+	if err := app.Run([]string{"list"}); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")[1:] {
+		name := strings.Fields(line)[0]
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		names = append(names, strings.Repeat(" ", indent)+name)
+	}
+	want := []string{"orphan", "z-source", "  a-role", "    b-chain", "cycle-a", "  cycle-b"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("profile hierarchy = %q, want %q", names, want)
+	}
+}
+
 func fixture(t *testing.T, config, keys string) (*App, *bytes.Buffer, *bytes.Buffer, string) {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	cp := filepath.Join(dir, "config")
 	kp := filepath.Join(dir, "credentials")
 	if err := os.WriteFile(cp, []byte(config), 0600); err != nil {
@@ -634,5 +694,96 @@ func TestLoginIdentityComparison(t *testing.T) {
 		if sameLoginIdentity(tc.before, tc.after) != tc.equal {
 			t.Fatal("incorrect identity comparison")
 		}
+	}
+}
+
+func TestListVaultDiscovery(t *testing.T) {
+	const config = `[profile base]
+credential_process = unused
+[profile role]
+role_arn = arn:aws:iam::123456789012:role/Admin
+source_profile = base
+[profile chained]
+role_arn = arn:aws:iam::123456789012:role/Viewer
+source_profile = role
+[profile empty]
+credential_process = unused
+[profile broken]
+role_arn = arn:aws:iam::123456789012:role/Admin
+source_profile = missing
+[profile cycle]
+role_arn = arn:aws:iam::123456789012:role/Admin
+source_profile = cycle
+`
+	for _, mode := range []string{"present", "empty", "fail", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			app, out, diagnostics, _ := fixture(t, config, "")
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AWS_SCOPE_AWS_VAULT", executable)
+			t.Setenv("SCOPE_TEST_VAULT", mode)
+			if mode == "present" {
+				t.Setenv("SCOPE_TEST_VAULT_NAMES", "base\r\n")
+			} else {
+				t.Setenv("SCOPE_TEST_VAULT_NAMES", "")
+			}
+			if mode == "missing" {
+				t.Setenv("AWS_SCOPE_AWS_VAULT", filepath.Join(t.TempDir(), "missing"))
+			}
+			if err := app.Run([]string{"list", "--aws-vault", "--json"}); err != nil {
+				t.Fatal(err)
+			}
+			var profiles []Profile
+			if err := json.Unmarshal(out.Bytes(), &profiles); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range profiles {
+				wantStatus, wantSource := "absent", ""
+				if mode == "fail" || mode == "missing" || p.Name == "broken" || p.Name == "cycle" {
+					wantStatus = "unknown"
+				}
+				if mode == "present" && (p.Name == "base" || p.Name == "role" || p.Name == "chained") {
+					wantStatus = "present"
+					if p.Name != "base" {
+						wantSource = "base"
+					}
+				}
+				if p.VaultCredentials == nil || p.VaultCredentials.Status != wantStatus || p.VaultCredentials.Source != wantSource {
+					t.Fatalf("%s: got %+v, want %s via %s", p.Name, p.VaultCredentials, wantStatus, wantSource)
+				}
+			}
+			if strings.Contains(diagnostics.String(), "private backend details") {
+				t.Fatal("leaked backend diagnostics")
+			}
+			if (mode == "fail" || mode == "missing") && !strings.Contains(diagnostics.String(), "stored credentials unknown") {
+				t.Fatal("missing discovery warning")
+			}
+			out.Reset()
+			if err := app.Run([]string{"list", "--aws-vault"}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "DETAILS") {
+				t.Fatal("missing details column")
+			}
+			if strings.Contains(out.String(), "SOURCE") || strings.Contains(out.String(), "SESSION") {
+				t.Fatal("verbose columns in compact list")
+			}
+			count := strings.Count(out.String(), "aws-vault stored-creds")
+			if mode == "present" && count != 1 {
+				t.Fatalf("want one direct storage marker, got %d", count)
+			}
+			if mode != "present" && count != 0 {
+				t.Fatal("unexpected storage marker")
+			}
+			out.Reset()
+			if err := app.Run([]string{"list", "--json"}); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), "aws_vault") {
+				t.Fatal("default JSON changed")
+			}
+		})
 	}
 }

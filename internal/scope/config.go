@@ -11,21 +11,22 @@ import (
 )
 
 type Profile struct {
-	Name       string            `json:"name"`
-	Account    string            `json:"configured_account"`
-	Role       string            `json:"configured_role"`
-	Provider   string            `json:"provider"`
-	Source     string            `json:"source,omitempty"`
-	SSOSession string            `json:"sso_session,omitempty"`
-	Region     string            `json:"region,omitempty"`
-	MFADetails []string          `json:"mfa_details"`
-	MFA        string            `json:"mfa"`
-	Chain      []string          `json:"chain"`
-	Files      []string          `json:"files"`
-	Dependents []string          `json:"dependents"`
-	Warnings   []string          `json:"warnings"`
-	Session    string            `json:"session"`
-	Values     map[string]string `json:"-"`
+	VaultCredentials *VaultCredentials `json:"aws_vault,omitempty"`
+	Name             string            `json:"name"`
+	Account          string            `json:"configured_account"`
+	Role             string            `json:"configured_role"`
+	Provider         string            `json:"provider"`
+	Source           string            `json:"source,omitempty"`
+	SSOSession       string            `json:"sso_session,omitempty"`
+	Region           string            `json:"region,omitempty"`
+	MFADetails       []string          `json:"mfa_details"`
+	MFA              string            `json:"mfa"`
+	Chain            []string          `json:"chain"`
+	Files            []string          `json:"files"`
+	Dependents       []string          `json:"dependents"`
+	Warnings         []string          `json:"warnings"`
+	Session          string            `json:"session"`
+	Values           map[string]string `json:"-"`
 }
 
 type Config struct {

@@ -217,7 +217,7 @@ func unchanged(path string, before fileSnapshot) error {
 		return err
 	}
 	if now.exists != before.exists || !bytes.Equal(now.data, before.data) || now.mode != before.mode {
-		return fmt.Errorf("configuration changed during setup: %s; rerun setup", path)
+		return fmt.Errorf("configuration changed during operation: %s; rerun the command", path)
 	}
 	return nil
 }

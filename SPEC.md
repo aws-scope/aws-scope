@@ -18,7 +18,7 @@ Its value is authentication on demand, understandable profile discovery and crea
 
 - Storing, importing or rotating permanent access keys, managing MFA devices, or implementing STS role assumption.
 - Replacing the AWS CLI, AWS SDK credential providers, or IAM administration.
-- Credential migration, aws-vault credential discovery/import or bridging, and full aws-vault command or flag compatibility.
+- Credential migration, aws-vault credential import or bridging, and full aws-vault command or flag compatibility.
 - Providing a credential server, daemon, or console federation in the initial release.
 
 ## 2. Dependencies and architecture
@@ -45,9 +45,10 @@ The AWS CLI remains the authority for credential resolution. AWS Scope must not 
 
 ```sh
 aws-scope exec <profile> [options] [-- command [args...]]
-aws-scope list [--json] [--verbose]
+aws-scope list [--json] [--verbose] [--aws-vault]
 aws-scope profile show <profile> [--json]
 aws-scope profile create [<name>]
+aws-scope profile delete <profile> [--yes] [--dry-run] [--aws-vault]
 aws-scope login <profile> [--remote]
 aws-scope logout <profile>
 aws-scope logout --all
@@ -96,18 +97,28 @@ For interactive shells, display the selected profile and verified account/role w
 
 Discover the union of profiles in AWS configuration and shared credentials files, including `default`, profiles without roles, and incomplete configurations. Make the account, intended role, authentication method, MFA configuration and source relationship understandable without requiring users to read INI files.
 
+Human-readable output groups dependent profiles beneath their `source_profile`, indenting two spaces per level. Sort roots and siblings alphabetically. Still show every profile once when sources are missing or cyclic. Group two or more SSO root profiles sharing a valid named `sso-session` beneath an `SSO: <session-name>` display heading. For legacy SSO configuration, match the start URL and SSO region (normalizing host case and trailing path slashes) and show `SSO: <start-url> (<sso-region>)`. Keep different named sessions separate and do not merge named sessions with legacy groups. Singleton or incomplete SSO configurations remain ordinary profile rows. Keep role descendants under their actual source profiles. Order groups at their first alphabetic member and sort members alphabetically. Group headings are not profiles or proof of a shared active login.
+
+JSON remains a flat, alphabetically sorted array containing only real profiles.
+
 ```text
-PROFILE       ACCOUNT       ROLE    AUTHENTICATION          SOURCE
-main          unknown       -       AWS login               -
-development   123456789012  Admin   role via AWS login      main
-production    234567890123  Deploy  role via access key     existing
-existing      unknown       -       access key              -
-client        345678901234  Viewer  IAM Identity Center     corp
+PROFILE         ACCOUNT (CONFIGURED)  ROLE    DETAILS
+client          345678901234          Viewer  SSO
+existing        unknown               -       Access keys, aws-vault stored-creds
+  production    234567890123          Deploy  MFA configured
+main            unknown               -       AWS login
+  development   123456789012          Admin   -
 ```
 
-Account IDs and role names read from configuration are labelled as configured, not verified identities. Do not equate a profile with an account: multiple profiles can target one account, and one authentication source can serve multiple accounts. Show MFA as configured, provider-managed, not configured, or unknown as appropriate; an `mfa_serial` indicates configuration, not that MFA was performed. Explain IAM Identity Center as SSO and distinguish its shared session from a credential source profile.
+The default table has PROFILE, ACCOUNT (CONFIGURED), ROLE and DETAILS columns. DETAILS contains comma-separated labels: authentication on root/source rows (`AWS login`, `SSO`, `Access keys`, `Credential process`, or another provider), `MFA configured` only where a device is configured, and optional `aws-vault stored-creds` for direct stored entries. Omit separate SOURCE, AUTHENTICATION, MFA and SESSION columns. Indentation conveys inheritance. Retain complete source, authentication, MFA and session fields in JSON and detailed explanations.
+
+Account IDs and role names read from configuration are labelled as configured, not verified identities. Do not equate a profile with an account: multiple profiles can target one account, and one authentication source can serve multiple accounts. Detailed explanations and JSON show MFA as configured, provider-managed, not configured, or unknown as appropriate; an `mfa_serial` indicates configuration, not that MFA was performed. Explain IAM Identity Center as SSO and distinguish its shared session from a credential source profile.
 
 Default listing must be offline, must not trigger authentication or invoke credential providers with side effects, and must report `unknown` where session state cannot be determined via supported interfaces. Do not infer validity of an assumed-role credential from the root login session. Show actionable configuration warnings without blocking otherwise valid profiles. `--verbose` adds complete source chains, configuration locations, MFA details and known session status. JSON output must be documented, machine-readable and free of credentials.
+
+Optional `--aws-vault` delegates storage discovery to `aws-vault list --credentials`, inheriting backend/store environment settings. It may prompt to unlock a store and must time out after 10 seconds. Add `aws-vault stored-creds` to DETAILS only for direct stored entries; indentation communicates inherited storage. Omit absent or unchecked storage labels. Resolve inherited entries through role source chains for JSON metadata. Missing/cyclic chains are unknown unless a direct entry exists. Check configured profiles only; do not add orphaned vault names. Failures warn without preventing profile listing. Do not print raw subprocess diagnostics. Allow a trusted executable override through `AWS_SCOPE_AWS_VAULT`.
+
+With this flag, JSON profiles gain an `aws_vault` object with `status` (`present`, `absent`, `unknown`) and optional `source` for inherited entries. Omit the object otherwise. Discovery reports storage metadata only: it must not validate keys, change provider classification, import credentials or enable execution through aws-vault. Listing invokes aws-vault only when explicitly enabled by a flag or the settings preference.
 
 ### 3.2.1 `profile show`
 
@@ -120,6 +131,16 @@ Provide an interactive guided setup that asks what the user wants to access, the
 Delegate native authentication setup to supported AWS CLI configuration commands where possible. For role profiles, gather the role ARN, source profile, optional region and applicable MFA configuration. Do not offer creation or storage of long-lived access keys as the default onboarding path. Explain other existing provider types without pretending AWS Scope manages their setup.
 
 Before writes or native setup that may write files, show the intended destination and changes, and obtain confirmation. Preserve unrelated profiles and settings, use configured file overrides, reject duplicate names unless the user explicitly chooses replacement, and detect concurrent modifications. For AWS Scope-owned edits, use safe replacement and preserve restrictive permissions; native AWS CLI writes retain that tool's behaviour. Do not promise rollback of authentication or external setup side effects. Show the resulting profile explanation and next commands; verification is an explicit step and may require network access or authentication. In non-interactive use, fail with actionable setup instructions before prompts or writes; declarative creation flags are outside the MVP.
+
+### 3.2.3 `profile delete`
+
+`profile delete <profile>` previews affected configuration paths and asks for confirmation in a terminal. `--yes` skips prompting and allows noninteractive deletion; `--dry-run` previews without writes or confirmation. Refuse deletion if other profiles reference the target, directly or transitively, including incomplete configurations. List those dependents. Do not provide cascading deletion.
+
+Remove the target profile's sections from both AWS config and shared credentials files, respecting configured paths and supporting `default`. Preserve unrelated content, comments, line endings, file permissions and shared SSO sessions. Leave login sessions intact; preserve aws-vault stored credentials unless `--aws-vault` is explicitly passed. Explain that local deletion does not revoke AWS access. Never display secret values in previews.
+
+Reject non-regular files, acquire advisory locks, compare snapshots to detect concurrent changes, and stage same-directory replacements before writing. Attempt rollback after a partial write failure without overwriting detected external changes; report any partial result. Two-file replacement is not fully atomic, and external writers do not honour advisory locks.
+
+With explicit `profile delete --aws-vault`, preview the exact stored credential name along with local configuration removal and obtain the same confirmation (or `--yes`). `--dry-run` must not invoke aws-vault. After confirmation, resolve the executable and check `aws-vault list --credentials` before local writes; failures prevent local deletion. Only after successful local deletion, remove a direct matching stored entry using `aws-vault remove --force -- <name>`. Never remove inherited source credentials. No matching stored entry is a successful no-op. Use the selected backend/store, the same trusted executable override and a 10-second timeout for each store operation. Suppress raw backend output. If removal fails after local deletion, report that the profile was deleted and credentials may remain; do not pretend to roll back external store operations. The discovery settings preference must never implicitly enable credential deletion.
 
 ### 3.3 `login`
 
@@ -236,7 +257,7 @@ Support Bash, Zsh and Fish on Unix-like systems, PowerShell 7 on supported platf
 
 ## 7. Configuration
 
-Use AWS configuration as the source of truth. Avoid a separate AWS Scope configuration file for MVP unless necessary; options and documented environment settings should suffice.
+Use AWS configuration as the source of truth for profiles and authentication. An optional `~/.aws-scope` file stores AWS Scope preferences only. Support `aws_vault = true` or `false` to set the default for `list` discovery, with discovery disabled when the file or setting is absent. Support blank lines, a UTF-8 BOM and `#`/`;` comments. Reject unknown or duplicate keys and invalid values with actionable errors that do not echo values. Read settings only for `list`; explicit `--aws-vault` / `--aws-vault=false` bypass the file and take precedence. The preference never enables destructive operations, changes authentication providers or stores credentials.
 
 | Setting | Default |
 |---|---|
@@ -246,6 +267,7 @@ Use AWS configuration as the source of truth. Avoid a separate AWS Scope configu
 | Identity banner | Interactive shells only |
 | `AWS_VAULT` marker | Disabled |
 | AWS CLI executable | Native PATH lookup |
+| aws-vault discovery | Disabled; opt in with `~/.aws-scope` or `list --aws-vault` |
 
 Document the precedence of command-line options, environment settings and defaults. Exact optional environment-setting names may be decided during implementation.
 
