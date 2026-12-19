@@ -19,6 +19,10 @@ func TestDeleteProfilePreservesOtherConfiguration(t *testing.T) {
 	if err := os.Chmod(kp, 0400); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"profile", "delete", "target", "--dry-run"}, {"profile", "delete", "target"}} {
 		err := app.Run(args)
 		if args[len(args)-1] == "--dry-run" && err != nil {
@@ -49,7 +53,7 @@ func TestDeleteProfilePreservesOtherConfiguration(t *testing.T) {
 		}
 	}
 	st, err := os.Stat(kp)
-	if err != nil || st.Mode().Perm() != 0400 {
+	if err != nil || st.Mode().Perm() != before.Mode().Perm() {
 		t.Fatalf("permissions changed: %v", err)
 	}
 	if _, err := os.Stat(cp + ".aws-scope.lock"); !os.IsNotExist(err) {
@@ -285,5 +289,34 @@ func TestDeleteVaultRefusesDependents(t *testing.T) {
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatal("vault removal ran despite dependency")
+	}
+}
+
+func TestReplaceProfileFileFailurePreservesReadOnlyDestination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials")
+	const original = "original credentials"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceProfileFile(filepath.Join(t.TempDir(), "missing"), path, before.Mode()); err == nil {
+		t.Fatal("replacement with missing staged file succeeded")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != original {
+		t.Fatalf("failed replacement changed original: %q, %v", data, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode().Perm() != before.Mode().Perm() {
+		t.Fatalf("failed replacement changed permissions: %v -> %v", before.Mode(), after.Mode())
 	}
 }

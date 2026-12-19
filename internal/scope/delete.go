@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -208,7 +209,7 @@ func (a *App) deleteProfile(name string, yes, dryRun, removeVault bool) error {
 	}
 	var committed []string
 	for _, path := range paths {
-		if err := os.Rename(staged[path], path); err != nil {
+		if err := replaceProfileFile(staged[path], path, plans[path].before.mode); err != nil {
 			for _, previous := range committed {
 				plan := plans[previous]
 				expected := fileSnapshot{exists: true, data: plan.after, mode: plan.before.mode}
@@ -217,7 +218,7 @@ func (a *App) deleteProfile(name string, yes, dryRun, removeVault bool) error {
 				}
 				temp, e := stageProfileFile(previous, plan.before.data, plan.before.mode)
 				if e == nil {
-					e = os.Rename(temp, previous)
+					e = replaceProfileFile(temp, previous, plan.before.mode)
 					os.Remove(temp)
 				}
 				if e != nil {
@@ -266,4 +267,23 @@ func stageProfileFile(path string, data []byte, mode os.FileMode) (string, error
 	}
 	ok = true
 	return temp.Name(), nil
+}
+
+// Windows cannot replace a destination with the read-only attribute set.
+// The staged replacement already carries the original mode. If the rename
+// fails, restore the original destination's mode before returning.
+func replaceProfileFile(staged, path string, mode os.FileMode) error {
+	if runtime.GOOS != "windows" || mode&0200 != 0 {
+		return os.Rename(staged, path)
+	}
+	if err := os.Chmod(path, mode|0200); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, path); err != nil {
+		if restoreErr := os.Chmod(path, mode); restoreErr != nil {
+			return fmt.Errorf("replacement failed: %w; could not restore permissions on %s: %v", err, path, restoreErr)
+		}
+		return err
+	}
+	return nil
 }
