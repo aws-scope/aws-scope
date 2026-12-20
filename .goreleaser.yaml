@@ -20,3 +20,17 @@ changelog:
 release:
   draft: false
   prerelease: auto
+homebrew_casks:
+  - name: aws-scope
+    repository:
+      owner: aws-scope
+      name: homebrew-tap
+      token: '{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}'
+    directory: Casks
+    homepage: https://github.com/aws-scope/aws-scope
+    description: Scoped AWS access with native authentication
+    binaries: [aws-scope]
+    dependencies:
+      - formula: awscli
+    caveats: Requires AWS CLI v2.32.0 or later for authentication and credential resolution.
+    skip_upload: auto

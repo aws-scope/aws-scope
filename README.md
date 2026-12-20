@@ -8,6 +8,17 @@ The intended behaviour is documented in [SPEC.md](SPEC.md).
 
 This is an initial implementation. Mock-backed tests run without AWS credentials. Live AWS authentication and native Windows/Linux behaviour still require validation before a supported release.
 
+## Install with Homebrew (macOS)
+
+Once the first stable release has been published to the tap:
+
+```sh
+brew install --cask aws-scope/tap/aws-scope
+aws-scope --version
+```
+
+The cask selects the Intel or Apple Silicon release and installs AWS CLI as a dependency. Authentication requires AWS CLI v2.32.0 or later. Upgrade with `brew upgrade --cask aws-scope`. Linux and Windows users can use the release ZIPs below or build from source.
+
 ## Build
 
 Requires Go 1.24+ to build, and AWS CLI **v2.32.0 or later** for commands that authenticate or resolve credentials. Profile listing and explanation do not require the AWS CLI. The minimum version is based on the documented introduction of `aws login`; installed providers/versions must still support the requested operation.
@@ -125,7 +136,11 @@ Expand-Archive $file -DestinationPath .\aws-scope-release
 .\aws-scope-release\aws-scope.exe --version
 ```
 
-Checksums detect corrupted or altered downloads when compared with a trusted checksum file; they are not release signatures. Signing/provenance and package-manager registration remain future work.
+Checksums detect corrupted or altered downloads when compared with a trusted checksum file; they are not release signatures. Signing/provenance remains future work.
+
+Stable releases also publish `Casks/aws-scope.rb` to `aws-scope/homebrew-tap` through GoReleaser. Prereleases do not update the tap. Before the first stable release, create the public `aws-scope/homebrew-tap` repository with an initial commit on its default branch, then add the `HOMEBREW_TAP_GITHUB_TOKEN` Actions secret to this repository. Use a fine-grained token restricted to the tap repository with **Contents: read and write** permission (and organization approval if required). The normal `GITHUB_TOKEN` cannot write to a separate tap repository. The workflow checks for the secret before creating a stable release tag.
+
+If tap publication fails after the GitHub release was published, rerunning the workflow skips that existing release. Recover by copying the generated `dist/homebrew/Casks/aws-scope.rb` from a local GoReleaser run for the exact release tag (`goreleaser release --clean --skip=publish`) into the tap and committing it. Supply `HOMEBREW_TAP_GITHUB_TOKEN` in the local environment if needed; do not use snapshot output for recovery because it references a snapshot version.
 
 The workflow uses the repository's `GITHUB_TOKEN` with `contents: write` for tag and release creation. Repository rules must permit this workflow to create `v*` tags. Protect `main` with required CI checks and restrict release tag updates. `goreleaser release --snapshot --clean` prepares local review artifacts without publishing; snapshot versions differ from final tagged versions.
 
