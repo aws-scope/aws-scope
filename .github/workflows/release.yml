@@ -67,6 +67,15 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         with:
           go-version-file: go.mod
+      - name: Check Homebrew publishing credentials
+        if: steps.version.outputs.publish == 'true' && !contains(steps.version.outputs.tag, '-')
+        env:
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_GITHUB_TOKEN" ]; then
+            echo 'Set HOMEBREW_TAP_GITHUB_TOKEN with Contents write access to aws-scope/homebrew-tap before publishing a stable release.' >&2
+            exit 1
+          fi
       - name: Create release tag
         if: steps.version.outputs.publish == 'true'
         env:
@@ -85,3 +94,4 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
